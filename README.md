@@ -29,14 +29,11 @@ Tested on Intel Core Ultra 9 285K (Root Port `8086:ae4d`) + RTX 5090 GB202 (`10d
 2. **Pre-fault telemetry (~2 ms PCIe config-space polling + 50 ms NVML PEX/L0-recovery counters):** Zero replays, zero L0-to-Recovery transitions, and zero PEX/AER/lane errors across every passing run—and right up to a sudden `<2 ms` cliff (`LnkSta 0x3105 → 0x3905 LT=1`, `RxErr+`, `LaneErrStat` burst) on failing runs, followed by `DLActive-`/`PresDet-` and an async CUDA error ~564 ms later.
 3. **Controlled A/B results (same machine & workload, full PCIe Gen5 x16):**
 
-| Configuration | Link | Relative Power / `SW_POWER_CAP` | Outcome |
-|---|---|---|---|
-| **Stock PCIe/PM policy** (stock defaults, companion HDA `.1` entered `D3hot`) | Gen5 x16 | Baseline / 38% | **Xid 79 at 229 s** (`LaneErr: 8,10,11,15`) |
-| **Fixed PCIe/PM + ELPG/FGPG disabled** (`RMPowerFeature=0x55455555`, `RMElpg=0`, `RmLpwrSeqFgpg=0`) | Gen5 x16 | **+54 W active / +79 W idle** / **61%** | **Xid 79 at 105 s** (2× worse) |
-| **Diagnostic Gen4 control + Fixed PCIe/PM only** (ELPG/FGPG intact) | Gen4 x16 | Baseline / 38% | **PASS** |
-| **Full Gen5 x16 + Fixed PCIe/PM only** (ELPG/FGPG intact) | **Gen5 x16** | **Baseline / 38%** (55+ GB/s RX, 26+ GB/s TX) | **PASS across extensive testing (0 Xid 79)** |
-
-> **Warning:** Do **not** set datacenter `RMPowerFeature=0x55455555` or disable `RMElpg` / `RmLpwrSeqFgpg` on GeForce Blackwell GPUs. Disabling ELPG/FGPG adds ~+79 W idle and ~+54 W active overhead, drives `SW_POWER_CAP` throttling from 38% to 61%, and makes Xid 79 occur twice as fast.
+| Configuration | Link | Outcome |
+|---|---|---|
+| **Stock PCIe/PM policy** (stock defaults; companion HDA `.1` entered `D3hot`) | Gen5 x16 | **Xid 79 at 229 s** (`LaneErr: 8,10,11,15`) |
+| **Fixed PCIe/PM (diagnostic Gen4 control)** | Gen4 x16 | **PASS** |
+| **Fixed PCIe/PM (full Gen5 x16)** (55+ GB/s RX, 26+ GB/s TX) | **Gen5 x16** | **PASS across extensive testing (0 Xid 79)** |
 
 ---
 
@@ -119,7 +116,7 @@ sudo depmod -a
 A permanent Windows fix requires NVIDIA's signed WDDM driver / GSP firmware. Windows users can test the closest reversible equivalents of Tier 1:
 1. Disable **PCIe ASPM** in BIOS and set **Power Options → PCI Express → Link State Power Management = Off**.
 2. Keep the GPU's **NVIDIA High Definition Audio (`.1`)** device from suspending into `D3hot` independently of the GPU.
-3. **Advanced (untested on Windows — back up registry first):** NVIDIA's Windows RM reads the same DWORDs under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\000x`: `RMPcieLinkSpeed=0x80000000`, `RMPcieFLRPolicy=1`, `RMPcieGenSwitchOnPmu=0`, `RMPcieStickyGenSpeed=1`, `RMBifAggressiveAspm=0`, `RMEnableASPMAtLoad=0`, `RmGspRmHeartbeatTimeout=30000`, `RmGspRpcTimeoutGpuResetThreshold=6`. Do **not** set `RMPowerFeature=0x55455555`.
+3. **Advanced (untested on Windows — back up registry first):** NVIDIA's Windows RM reads the same DWORDs under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\000x`: `RMPcieLinkSpeed=0x80000000`, `RMPcieFLRPolicy=1`, `RMPcieGenSwitchOnPmu=0`, `RMPcieStickyGenSpeed=1`, `RMBifAggressiveAspm=0`, `RMEnableASPMAtLoad=0`, `RmGspRmHeartbeatTimeout=30000`, `RmGspRpcTimeoutGpuResetThreshold=6`.
 
 ---
 

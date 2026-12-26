@@ -4,8 +4,8 @@
 # Tier-1 (no kernel build) Linux mitigation for Blackwell PCIe Xid 79:
 #   1. Installs stock NVIDIA RM registry DWORDs via /etc/modprobe.d/90-blackwell-xid79-fix.conf
 #      (locks PCIe link speed at load, disables PMU Gen-switching / FLR / aggressive ASPM,
-#       extends GSP heartbeat to 30s, disables RTD3 dynamic power management).
-#      Explicitly does NOT disable ELPG/FGPG or set RMPowerFeature=0x55455555.
+#       extends GSP heartbeat to 30s, disables RTD3 dynamic power management, while preserving
+#       default ELPG/FGPG power gating).
 #   2. Installs a udev rule (/etc/udev/rules.d/90-blackwell-pcie-d0.rules) keeping the
 #      NVIDIA GPU (.0), its companion HDA audio function (.1), and its upstream Root Port
 #      in D0 (power/control=on, d3cold_allowed=0).
@@ -28,9 +28,7 @@ fi
 cat >"$MODCONF" <<'EOF'
 # Blackwell (RTX 50-series) PCIe Xid 79 mitigation — stock nvidia-open options only.
 # Locks PCIe link speed at load, disables PMU Gen-switching, FLR, and aggressive ASPM,
-# disables RTD3 D3 transitions, and extends GSP heartbeat timeout.
-# WARNING: Do NOT set RMPowerFeature=0x55455555 or RMElpg=0 / RmLpwrSeqFgpg=0 on GeForce
-# Blackwell cards — disabling ELPG/FGPG wastes +54-79W and worsens Xid 79 frequency.
+# disables RTD3 D3 transitions, and extends GSP heartbeat timeout (preserving ELPG/FGPG).
 options nvidia NVreg_DynamicPowerManagement=0 NVreg_RegistryDwords="RMPcieLinkSpeed=0x80000000;RMPcieFLRPolicy=1;RMPcieGenSwitchOnPmu=0;RMPcieStickyGenSpeed=1;RMBifAggressiveAspm=0;RMEnableASPMAtLoad=0;RmGspRmHeartbeatTimeout=30000;RmGspRpcTimeoutGpuResetThreshold=6"
 EOF
 
