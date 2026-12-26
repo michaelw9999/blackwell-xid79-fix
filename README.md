@@ -7,7 +7,7 @@ Standalone CUDA reproducer (source + prebuilt Linux binary) and source-only Linu
 
 ---
 
-## Reproducing Xid 79 & How the Tool Works
+## Reproducing Xid 79 & Included Tools (also resets and restores the GPU without needing to reboot!)
 
 This system hit **17 confirmed Xid 79 crashes in one week**, reproducibly dropping off the bus within **~2–4 minutes** under sustained CUDA compute + heavy pinned Host↔Device DMA workloads (and hitting Xid 79 at **132 s** on our standalone compute-pulse kernel). After applying the PCIe/RM fix below, Xid 79 stopped completely across extensive testing with **0** crashes, **0** PCIe replays, and **0** L0-to-Recovery transitions.
 
@@ -21,6 +21,13 @@ Download the prebuilt static-`cudart` Linux binary (`blackwell_xid79_repro-linux
 
 ```bash
 ./blackwell_xid79_repro --mode dma-compute --seconds 600 --pause-every 52 --dma-mib 256
+```
+
+**No-reboot GPU reset & restore after Xid 79** (clears latched WPR2 via ACPI slot power cycle and restores full 32 GiB Resizable BAR1 — always check with `--dry-run` first):
+
+```bash
+sudo bash blackwell_acpi_reset.sh --dry-run
+sudo bash blackwell_acpi_reset.sh
 ```
 
 ---
@@ -50,6 +57,7 @@ Tested on Intel Core Ultra 9 285K (Root Port `8086:ae4d`) + RTX 5090 GB202 (`10d
 | `Makefile` | Builds `blackwell_xid79_repro` with static `cudart` (defaults to `ARCH=sm_120`). |
 | `install_pcie_harden_rules.sh` | **Tier-1 (zero kernel build)** Linux installer: applies stock RM registry DWORDs via `/etc/modprobe.d/90-blackwell-xid79-fix.conf` + `udev` rule keeping GPU (`.0`), companion HDA audio (`.1`), and upstream Root Port in `D0`. Reversible with `--remove`. |
 | `blackwell_pcie_harden_620.85.02.patch` | **Tier-2 (complete source patch)** clean unified diff against upstream `NVIDIA/open-gpu-kernel-modules` `620.85.02` (`patch -p1 --fuzz=0`). |
+| `blackwell_acpi_reset.sh` | **No-reboot GPU reset & restore:** recovers a Blackwell GPU after Xid 79 via ACPI slot power cycle (`acpi_call` `PXP._OFF` / `_ON` to clear latched WPR2) and restores full Resizable BAR1 (e.g. 32 GiB) without rebooting. |
 
 Prebuilt Linux `x86_64` reproducer binary (`blackwell_xid79_repro-linux-x86_64` + `SHA256SUMS`, static `cudart` so no CUDA Toolkit install is needed) is available on the [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases) page.
 
