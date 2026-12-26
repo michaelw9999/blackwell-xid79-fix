@@ -38,7 +38,6 @@ Tested on Intel Core Ultra 9 285K (Root Port `8086:ae4d`) + RTX 5090 GB202 (`10d
 | Configuration | Link | Outcome |
 |---|---|---|
 | **Before fix (17 Xid 79s in one week; stock PCIe/PM control)** (companion HDA `.1` entered `D3hot`) | Gen5 x16 | **Xid 79 within ~2–4 min** (controlled stock run: **229 s**, `LaneErr: 8,10,11,15`; standalone pulse kernel: **132 s**) |
-| **Fixed PCIe/PM (diagnostic Gen4 control)** | Gen4 x16 | **PASS** |
 | **Fixed PCIe/PM (full Gen5 x16)** | **Gen5 x16** | **PASS — 0 Xid 79 across extensive testing** |
 
 ---
