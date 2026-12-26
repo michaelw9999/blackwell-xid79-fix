@@ -4,7 +4,7 @@
 //
 // Zero external dependencies (standard CUDA Runtime only). Exercises the two
 // hardware stress envelopes observed to trigger Blackwell Xid 79 ("GPU has
-// fallen off the bus") on unhardened PCIe Gen5 links:
+// fallen off the bus") on stock PCIe Gen5 links:
 //   1. --mode dma-compute (default): sustained high-bandwidth bidirectional
 //      pinned Host<->Device PCIe DMA concurrent with SM80+/SM120 INT8 Tensor
 //      Core MMA streaming, interrupted by periodic 2-second quiet pauses to

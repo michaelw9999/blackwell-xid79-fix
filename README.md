@@ -9,7 +9,7 @@ Standalone CUDA reproducer (source + prebuilt Linux binary) and source-only Linu
 
 ## Reproducing Xid 79 in ~2–4 Minutes
 
-**How it works:** `blackwell_xid79_repro` is a zero-dependency C++17/CUDA program (Linux + Windows) that continuously drives concurrent bidirectional pinned Host↔Device PCIe Gen5 DMA bursts (`cudaMemcpyAsync` H2D + D2H across non-blocking streams) alongside sustained SM80+/SM120 INT8 Tensor Core MMA streaming, interrupted by periodic 2-second quiet pauses that provoke PCIe/PM state transitions (plus a `--mode pulse` 20 ms duty-cycled compute-only mode). Every batch verifies exact deterministic DMA bytes and per-warp MMA sums so silent data/compute corruption is separated from bus loss. On an unhardened Blackwell Gen5 link, this envelope reproduces Xid 79 within **~2–4 minutes** with no external datasets or libraries.
+**How it works:** `blackwell_xid79_repro` is a zero-dependency C++17/CUDA program (Linux + Windows) that continuously drives concurrent bidirectional pinned Host↔Device PCIe Gen5 DMA bursts (`cudaMemcpyAsync` H2D + D2H across non-blocking streams) alongside sustained SM80+/SM120 INT8 Tensor Core MMA streaming, interrupted by periodic 2-second quiet pauses that provoke PCIe/PM state transitions (plus a `--mode pulse` 20 ms duty-cycled compute-only mode). Every batch verifies exact deterministic DMA bytes and per-warp MMA sums so silent data/compute corruption is separated from bus loss. On a stock Blackwell Gen5 link, this envelope reproduces Xid 79 within **~2–4 minutes** with no external datasets or libraries.
 
 Download the prebuilt static-`cudart` Linux binary (`blackwell_xid79_repro-linux-x86_64`, no CUDA Toolkit required) from [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases/tag/v1.0.0) or build from source (`make`):
 
@@ -31,10 +31,10 @@ Tested on Intel Core Ultra 9 285K (Root Port `8086:ae4d`) + RTX 5090 GB202 (`10d
 
 | Configuration | Link | Relative Power / `SW_POWER_CAP` | Outcome | PCIe Replays / L0-Recovery / PEX Errors |
 |---|---|---|---|---|
-| **Unhardened stock PCIe/PM policy** (`Harden=0`, companion HDA `.1` entered `D3hot`) | Gen5 x16 | Baseline / 38% | **Xid 79 at 229 s** (`LaneErr: 8,10,11,15`) | 0 until instant drop |
-| **PCIe/PM hardened + ELPG/FGPG disabled** (`RMPowerFeature=0x55455555`, `RMElpg=0`, `RmLpwrSeqFgpg=0`) | Gen5 x16 | **+54 W active / +79 W idle** / **61%** | **Xid 79 at 105 s** (2× worse) | 0 until instant drop |
-| **Diagnostic Gen4 control + PCIe/PM hardened only** (ELPG/FGPG intact) | Gen4 x16 | Baseline / 38% | **PASS** | **0 / 0 / 0** |
-| **Full Gen5 x16 + PCIe/PM hardened only** (ELPG/FGPG intact) | **Gen5 x16** | **Baseline / 38%** (55+ GB/s RX, 26+ GB/s TX) | **PASS across extensive testing (0 Xid 79)** | **0 replays / 0 L0-Recovery / 0 PEX / 0 `RxErr` / 0 lane errors** |
+| **Stock PCIe/PM policy** (stock defaults, companion HDA `.1` entered `D3hot`) | Gen5 x16 | Baseline / 38% | **Xid 79 at 229 s** (`LaneErr: 8,10,11,15`) | 0 until instant drop |
+| **Fixed PCIe/PM + ELPG/FGPG disabled** (`RMPowerFeature=0x55455555`, `RMElpg=0`, `RmLpwrSeqFgpg=0`) | Gen5 x16 | **+54 W active / +79 W idle** / **61%** | **Xid 79 at 105 s** (2× worse) | 0 until instant drop |
+| **Diagnostic Gen4 control + Fixed PCIe/PM only** (ELPG/FGPG intact) | Gen4 x16 | Baseline / 38% | **PASS** | **0 / 0 / 0** |
+| **Full Gen5 x16 + Fixed PCIe/PM only** (ELPG/FGPG intact) | **Gen5 x16** | **Baseline / 38%** (55+ GB/s RX, 26+ GB/s TX) | **PASS across extensive testing (0 Xid 79)** | **0 replays / 0 L0-Recovery / 0 PEX / 0 `RxErr` / 0 lane errors** |
 
 > **Warning:** Do **not** set datacenter `RMPowerFeature=0x55455555` or disable `RMElpg` / `RmLpwrSeqFgpg` on GeForce Blackwell GPUs. Disabling ELPG/FGPG adds ~+79 W idle and ~+54 W active overhead, drives `SW_POWER_CAP` throttling from 38% to 61%, and makes Xid 79 occur twice as fast.
 
