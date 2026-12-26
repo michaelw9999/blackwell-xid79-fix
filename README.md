@@ -1,0 +1,115 @@
+# Blackwell Xid 79 Reproducer & PCIe/RM Fix
+
+Standalone CUDA reproducer (source + prebuilt Linux binary) and source-only Linux fix (plus Windows notes) for **NVIDIA Blackwell (RTX 50-series / GB20x) Xid 79 ("GPU has fallen off the bus")** on PCIe Gen5 links.
+
+- **Source-only driver fix** — no prebuilt kernel module binaries are distributed here.
+- **No performance loss** — keeps full **PCIe Gen5 x16 (32 GT/s)**, full clocks, and normal power gating (**ELPG/FGPG kept enabled**).
+
+---
+
+## Summary of Findings
+
+Tested on Intel Core Ultra 9 285K (Root Port `8086:ae4d`) + RTX 5090 GB202 (`10de:2b85`), PCIe Gen5 x16, 32 GiB BAR1, Linux `7.3.8`, `nvidia-open` `620.85.02`:
+
+1. **Physical link verified healthy (`pcilmr`):** Lanes `0, 7, 8, 10, 15` graded **Perfect** at idle (`W = 12.50 ps`, `H = 100 mV`, 0 errors), ruling out a static slot/pin/riser defect.
+2. **Pre-fault telemetry (~2 ms PCIe config-space polling + 50 ms NVML PEX/L0-recovery counters):** Zero replays, zero L0-to-Recovery transitions, and zero PEX/AER errors right up to a sudden `<2 ms` cliff (`LnkSta 0x3105 → 0x3905 LT=1`, `RxErr+`, `LaneErrStat` burst), followed by `DLActive-`/`PresDet-` and an async CUDA error ~564 ms later.
+3. **Controlled A/B results (same machine & workload, full PCIe Gen5 x16):**
+
+| Configuration | Link | Relative Power / `SW_POWER_CAP` | Outcome | PCIe Replays / L0-Recovery / PEX Errors |
+|---|---|---|---|---|
+| **Unhardened stock PCIe/PM policy** (`Harden=0`, companion HDA `.1` entered `D3hot`) | Gen5 x16 | Baseline / 38% | **Xid 79 at 229 s** (`LaneErr: 8,10,11,15`) | 0 until instant drop |
+| **PCIe/PM hardened + ELPG/FGPG disabled** (`RMPowerFeature=0x55455555`, `RMElpg=0`, `RmLpwrSeqFgpg=0`) | Gen5 x16 | **+54 W active / +79 W idle** / **61%** | **Xid 79 at 105 s** (2× worse) | 0 until instant drop |
+| **Diagnostic Gen4 control + PCIe/PM hardened only** (ELPG/FGPG intact) | Gen4 x16 | Baseline / 38% | **PASS** | **0 / 0 / 0** |
+| **Full Gen5 x16 + PCIe/PM hardened only** (ELPG/FGPG intact) | **Gen5 x16** | **Baseline / 38%** (55+ GB/s RX, 26+ GB/s TX) | **PASS across extensive testing (0 Xid 79)** | **0 replays / 0 L0-Recovery / 0 PEX / 0 `RxErr` / 0 lane errors** |
+
+> **Warning:** Do **not** set datacenter `RMPowerFeature=0x55455555` or disable `RMElpg` / `RmLpwrSeqFgpg` on GeForce Blackwell GPUs. Disabling ELPG/FGPG adds ~+79 W idle and ~+54 W active overhead, drives `SW_POWER_CAP` throttling from 38% to 61%, and makes Xid 79 occur twice as fast.
+
+---
+
+## Repository Contents
+
+| File | Purpose |
+|---|---|
+| `blackwell_xid79_repro.cu` | Cross-platform (Linux + Windows) standalone C++17 CUDA reproducer exercising concurrent bidirectional pinned PCIe DMA + INT8 Tensor Core MMA streaming + periodic 2 s pauses, with exact byte & arithmetic verification. |
+| `Makefile` | Builds `blackwell_xid79_repro` with static `cudart` (defaults to `ARCH=sm_120`). |
+| `install_pcie_harden_rules.sh` | **Tier-1 (zero kernel build)** Linux installer: applies stock RM registry DWORDs via `/etc/modprobe.d/90-blackwell-xid79-fix.conf` + `udev` rule keeping GPU (`.0`), companion HDA audio (`.1`), and upstream Root Port in `D0`. Reversible with `--remove`. |
+| `blackwell_pcie_harden_620.85.02.patch` | **Tier-2 (complete source patch)** clean unified diff against upstream `NVIDIA/open-gpu-kernel-modules` `620.85.02` (`patch -p1 --fuzz=0`). |
+
+Prebuilt Linux `x86_64` reproducer binary (`blackwell_xid79_repro-linux-x86_64` + `SHA256SUMS`, static `cudart` so no CUDA Toolkit install is needed) is available on the [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases) page.
+
+---
+
+## 1. Running or Building the Reproducer
+
+### Option 1: Prebuilt Linux Binary (No CUDA Toolkit Needed)
+Download `blackwell_xid79_repro-linux-x86_64` from [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases), verify `SHA256SUMS`, and run:
+
+```bash
+chmod +x blackwell_xid79_repro-linux-x86_64
+./blackwell_xid79_repro-linux-x86_64 --mode dma-compute --seconds 600 --pause-every 52 --dma-mib 256
+```
+
+### Option 2: Build from Source (Linux or Windows)
+```bash
+# Linux (RTX 50-series / SM 120; override ARCH=sm_89 or sm_80 for older cards)
+make
+./blackwell_xid79_repro --mode dma-compute --seconds 600 --pause-every 52 --dma-mib 256
+
+# Pure device compute-pulse mode (20 ms period, 60% duty + 2s pauses every 52s)
+./blackwell_xid79_repro --mode pulse --seconds 300 --period-ms 20 --duty 60 --pause-every 52
+```
+
+Windows (Developer Command Prompt + CUDA Toolkit):
+```cmd
+nvcc -O3 -std=c++17 -arch=sm_120 -o blackwell_xid79_repro.exe blackwell_xid79_repro.cu
+blackwell_xid79_repro.exe --mode dma-compute --seconds 600 --pause-every 52 --dma-mib 256
+```
+
+---
+
+## 2. Installing the Linux Fix
+
+### Tier 1 — Zero-Build Mitigation (Stock `nvidia-open`)
+
+```bash
+sudo bash install_pcie_harden_rules.sh
+```
+
+Then:
+1. Disable PCIe ASPM in BIOS (or add `pcie_aspm=off` to your kernel boot command line).
+2. Rebuild your initramfs so early-loaded `nvidia` picks up `/etc/modprobe.d/90-blackwell-xid79-fix.conf` (`mkinitcpio -P`, `dracut --regenerate-all`, or `update-initramfs -u`).
+3. Reboot. (Uninstall anytime via `sudo bash install_pcie_harden_rules.sh --remove`.)
+
+### Tier 2 — Complete Source Patch (`NVIDIA/open-gpu-kernel-modules` `620.85.02`)
+
+Fixes four driver-level gaps stock modprobe parameters alone cannot address:
+1. **`kernel_bif_gb202.c` (`kbifSetCompletionTimeout_GB202`):** Removes the `if (gpuIsGeforceBranded(pGpu)) return;` skip so GeForce RTX 50-series cards receive spec-maximum Completion Timeout widening (plus optional `TimeoutDis+` on `<=210 ms` Range-AB-only endpoints while keeping Root Port `1s–3.5s` CTO armed).
+2. **`kernel_gsp.c`:** Masks `CHIPSET_L1SS_ENABLE=0` and `PCIE_FLAGS_UPSTREAM_L0S/L1_UNSUPPORTED=1` in GSP static config, and skips GSP-RM unload RPCs when `PDB_PROP_GPU_IS_LOST` is set.
+3. **`nv-pci.c` / `nv.c` / `nv-linux.h`:** Locks companion HDA audio (`.1`), GPU (`.0`), and upstream Root Port in `D0` (`pm_runtime_forbid` + `pci_d3cold_disable`), syncs `CommClk+` when both ends advertise `SlotClk+` followed by full Gen5 `PerformEqu` re-equalization (`NoEqualizationNeededDis+`), clears ASPM/L1SS/unsupported ClockPM, and sets `HAWD`/`HASD`.
+4. **`osinit.c`:** Sets the Bit-0 RM PCIe/heartbeat defaults (`BlackwellPcieHarden=1` default, overridable via `NVreg_RegistryDwords="BlackwellPcieHarden=0|1|5"`), preserving ELPG/FGPG.
+
+```bash
+git clone --depth 1 --branch 620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules.git
+cd open-gpu-kernel-modules
+patch -p1 < /path/to/blackwell-xid79-fix/blackwell_pcie_harden_620.85.02.patch
+make modules -j$(nproc)
+sudo make modules_install
+sudo depmod -a
+# Rebuild initramfs (mkinitcpio / dracut / update-initramfs) and reboot
+```
+
+---
+
+## 3. Windows Notes
+
+A permanent Windows fix requires NVIDIA's signed WDDM driver / GSP firmware. Windows users can test the closest reversible equivalents of Tier 1:
+1. Disable **PCIe ASPM** in BIOS and set **Power Options → PCI Express → Link State Power Management = Off**.
+2. Keep the GPU's **NVIDIA High Definition Audio (`.1`)** device from suspending into `D3hot` independently of the GPU.
+3. **Advanced (untested on Windows — back up registry first):** NVIDIA's Windows RM reads the same DWORDs under `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\000x`: `RMPcieLinkSpeed=0x80000000`, `RMPcieFLRPolicy=1`, `RMPcieGenSwitchOnPmu=0`, `RMPcieStickyGenSpeed=1`, `RMBifAggressiveAspm=0`, `RMEnableASPMAtLoad=0`, `RmGspRmHeartbeatTimeout=30000`, `RmGspRpcTimeoutGpuResetThreshold=6`. Do **not** set `RMPowerFeature=0x55455555`.
+
+---
+
+## License & Attribution
+
+Author: **Michael Wand** (`@michaelw9999`)  
+License: MIT — see `LICENSE`.
