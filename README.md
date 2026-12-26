@@ -7,9 +7,15 @@ Standalone CUDA reproducer (source + prebuilt Linux binary) and source-only Linu
 
 ---
 
-## Reproducing Xid 79 in ~2–4 Minutes
+## Reproducing Xid 79 & How the Tool Works
 
-**How it works:** `blackwell_xid79_repro` is a zero-dependency C++17/CUDA program (Linux + Windows) that continuously drives concurrent bidirectional pinned Host↔Device PCIe Gen5 DMA bursts (`cudaMemcpyAsync` H2D + D2H across non-blocking streams) alongside sustained SM80+/SM120 INT8 Tensor Core MMA streaming, interrupted by periodic 2-second quiet pauses that provoke PCIe/PM state transitions (plus a `--mode pulse` 20 ms duty-cycled compute-only mode). Every batch verifies exact deterministic DMA bytes and per-warp MMA sums so silent data/compute corruption is separated from bus loss. On a stock Blackwell Gen5 link, this envelope reproduces Xid 79 within **~2–4 minutes** with no external datasets or libraries.
+This system hit **17 confirmed Xid 79 crashes in one week**, reproducibly dropping off the bus within **~2–4 minutes** under sustained CUDA compute + heavy pinned Host↔Device DMA workloads (and hitting Xid 79 at **132 s** on our standalone compute-pulse kernel). After applying the PCIe/RM fix below, Xid 79 stopped completely across extensive testing with **0** crashes, **0** PCIe replays, and **0** L0-to-Recovery transitions.
+
+**How `blackwell_xid79_repro` works:** It is a zero-dependency C++17/CUDA stress/reproducer tool (Linux + Windows) with two primary modes so anyone can test their Blackwell card without needing a large training or compute stack:
+- `--mode dma-compute` (default): models the sustained workload that crashed every ~2–4 minutes by driving concurrent bidirectional pinned Host↔Device PCIe DMA (`cudaMemcpyAsync` H2D + D2H across non-blocking streams) alongside SM80+/SM120 INT8 Tensor Core MMA streaming and periodic 2-second quiet pauses that provoke PCIe/PM state transitions.
+- `--mode pulse`: the exact 20 ms duty-cycled (60% duty + 2 s pause) Tensor Core streaming kernel that triggered a standalone Xid 79 at **132 s**.
+
+Every batch verifies exact deterministic DMA bytes and per-warp MMA sums so silent data/compute corruption is separated from bus loss.
 
 Download the prebuilt static-`cudart` Linux binary (`blackwell_xid79_repro-linux-x86_64`, no CUDA Toolkit required) from [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases/tag/v1.0.0) or build from source (`make`):
 
@@ -31,9 +37,9 @@ Tested on Intel Core Ultra 9 285K (Root Port `8086:ae4d`) + RTX 5090 GB202 (`10d
 
 | Configuration | Link | Outcome |
 |---|---|---|
-| **Stock PCIe/PM policy** (stock defaults; companion HDA `.1` entered `D3hot`) | Gen5 x16 | **Xid 79 at 229 s** (`LaneErr: 8,10,11,15`) |
+| **Before fix (17 Xid 79s in one week; stock PCIe/PM control)** (companion HDA `.1` entered `D3hot`) | Gen5 x16 | **Xid 79 within ~2–4 min** (controlled stock run: **229 s**, `LaneErr: 8,10,11,15`; standalone pulse kernel: **132 s**) |
 | **Fixed PCIe/PM (diagnostic Gen4 control)** | Gen4 x16 | **PASS** |
-| **Fixed PCIe/PM (full Gen5 x16)** (55+ GB/s RX, 26+ GB/s TX) | **Gen5 x16** | **PASS across extensive testing (0 Xid 79)** |
+| **Fixed PCIe/PM (full Gen5 x16)** | **Gen5 x16** | **PASS — 0 Xid 79 across extensive testing** |
 
 ---
 
