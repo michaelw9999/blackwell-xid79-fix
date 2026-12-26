@@ -7,7 +7,9 @@ Standalone CUDA reproducer (source + prebuilt Linux binary) and source-only Linu
 
 ---
 
-## Summary of Findings
+## Root Cause & Summary of Findings
+
+**Root cause:** Under sustained compute and PCIe Gen5 DMA bursts, the stock Blackwell open driver leaves four competing PCIe/power-management paths active at the same time: the GPU's companion HDMI/HDA audio device (`.1`) can independently sleep into `D3hot` while the GPU (`.0`) is active, PMU/GSP firmware can still trigger dynamic PCIe link-speed/ASPM/L1SS transitions behind the OS, the driver explicitly skips GeForce RTX 50-series cards when widening PCIe Completion Timeouts (`kbifSetCompletionTimeout_GB202`), and Root Port/GPU Common Clock (`CommClk`) mismatches are left un-re-equalized. Together, those state transitions cause a healthy physical PCIe Gen5 link (with zero prior replays or errors) to drop abruptly within `<2 ms`, producing an instant Xid 79 ("GPU has fallen off the bus"). Locking PCIe link speed and `D0` state across the Root Port, GPU, and companion HDA audio, widening GeForce Completion Timeout, and masking GSP ASPM/L1SS—while keeping normal GPU power gating (`ELPG`/`FGPG`) enabled—eliminates the crash with zero performance loss.
 
 Tested on Intel Core Ultra 9 285K (Root Port `8086:ae4d`) + RTX 5090 GB202 (`10de:2b85`), PCIe Gen5 x16, 32 GiB BAR1, Linux `7.3.8`, `nvidia-open` `620.85.02`:
 
