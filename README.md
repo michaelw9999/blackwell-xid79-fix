@@ -26,15 +26,15 @@ Download the prebuilt static-`cudart` Linux binary (`blackwell_xid79_repro-linux
 Tested on Intel Core Ultra 9 285K (Root Port `8086:ae4d`) + RTX 5090 GB202 (`10de:2b85`), PCIe Gen5 x16, 32 GiB BAR1, Linux `7.3.8`, `nvidia-open` `620.85.02`:
 
 1. **Physical link verified healthy (`pcilmr`):** Lanes `0, 7, 8, 10, 15` graded **Perfect** at idle (`W = 12.50 ps`, `H = 100 mV`, 0 errors), ruling out a static slot/pin/riser defect.
-2. **Pre-fault telemetry (~2 ms PCIe config-space polling + 50 ms NVML PEX/L0-recovery counters):** Zero replays, zero L0-to-Recovery transitions, and zero PEX/AER errors right up to a sudden `<2 ms` cliff (`LnkSta 0x3105 → 0x3905 LT=1`, `RxErr+`, `LaneErrStat` burst), followed by `DLActive-`/`PresDet-` and an async CUDA error ~564 ms later.
+2. **Pre-fault telemetry (~2 ms PCIe config-space polling + 50 ms NVML PEX/L0-recovery counters):** Zero replays, zero L0-to-Recovery transitions, and zero PEX/AER/lane errors across every passing run—and right up to a sudden `<2 ms` cliff (`LnkSta 0x3105 → 0x3905 LT=1`, `RxErr+`, `LaneErrStat` burst) on failing runs, followed by `DLActive-`/`PresDet-` and an async CUDA error ~564 ms later.
 3. **Controlled A/B results (same machine & workload, full PCIe Gen5 x16):**
 
-| Configuration | Link | Relative Power / `SW_POWER_CAP` | Outcome | PCIe Replays / L0-Recovery / PEX Errors |
-|---|---|---|---|---|
-| **Stock PCIe/PM policy** (stock defaults, companion HDA `.1` entered `D3hot`) | Gen5 x16 | Baseline / 38% | **Xid 79 at 229 s** (`LaneErr: 8,10,11,15`) | 0 until instant drop |
-| **Fixed PCIe/PM + ELPG/FGPG disabled** (`RMPowerFeature=0x55455555`, `RMElpg=0`, `RmLpwrSeqFgpg=0`) | Gen5 x16 | **+54 W active / +79 W idle** / **61%** | **Xid 79 at 105 s** (2× worse) | 0 until instant drop |
-| **Diagnostic Gen4 control + Fixed PCIe/PM only** (ELPG/FGPG intact) | Gen4 x16 | Baseline / 38% | **PASS** | **0 / 0 / 0** |
-| **Full Gen5 x16 + Fixed PCIe/PM only** (ELPG/FGPG intact) | **Gen5 x16** | **Baseline / 38%** (55+ GB/s RX, 26+ GB/s TX) | **PASS across extensive testing (0 Xid 79)** | **0 replays / 0 L0-Recovery / 0 PEX / 0 `RxErr` / 0 lane errors** |
+| Configuration | Link | Relative Power / `SW_POWER_CAP` | Outcome |
+|---|---|---|---|
+| **Stock PCIe/PM policy** (stock defaults, companion HDA `.1` entered `D3hot`) | Gen5 x16 | Baseline / 38% | **Xid 79 at 229 s** (`LaneErr: 8,10,11,15`) |
+| **Fixed PCIe/PM + ELPG/FGPG disabled** (`RMPowerFeature=0x55455555`, `RMElpg=0`, `RmLpwrSeqFgpg=0`) | Gen5 x16 | **+54 W active / +79 W idle** / **61%** | **Xid 79 at 105 s** (2× worse) |
+| **Diagnostic Gen4 control + Fixed PCIe/PM only** (ELPG/FGPG intact) | Gen4 x16 | Baseline / 38% | **PASS** |
+| **Full Gen5 x16 + Fixed PCIe/PM only** (ELPG/FGPG intact) | **Gen5 x16** | **Baseline / 38%** (55+ GB/s RX, 26+ GB/s TX) | **PASS across extensive testing (0 Xid 79)** |
 
 > **Warning:** Do **not** set datacenter `RMPowerFeature=0x55455555` or disable `RMElpg` / `RmLpwrSeqFgpg` on GeForce Blackwell GPUs. Disabling ELPG/FGPG adds ~+79 W idle and ~+54 W active overhead, drives `SW_POWER_CAP` throttling from 38% to 61%, and makes Xid 79 occur twice as fast.
 
