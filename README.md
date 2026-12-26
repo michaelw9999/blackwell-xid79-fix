@@ -7,27 +7,25 @@ Standalone CUDA reproducer (source + prebuilt Linux binary) and source-only Linu
 
 ---
 
-## Reproducing Xid 79 & Included Tools (also resets and restores the GPU without needing to reboot!)
+## Reproducing Xid 79 & How the Tool Works (also resets and restores the GPU without needing to reboot!)
 
 This system hit **17 confirmed Xid 79 crashes in one week**, reproducibly dropping off the bus within **~2–4 minutes** under sustained CUDA compute + heavy pinned Host↔Device DMA workloads (and hitting Xid 79 at **132 s** on our standalone compute-pulse kernel). After applying the PCIe/RM fix below, Xid 79 stopped completely across extensive testing with **0** crashes, **0** PCIe replays, and **0** L0-to-Recovery transitions.
 
-**How `blackwell_xid79_repro` works:** It is a zero-dependency C++17/CUDA stress/reproducer tool (Linux + Windows) with two primary modes so anyone can test their Blackwell card without needing a large training or compute stack:
+**How `blackwell_xid79_repro` works:** It is a single, zero-dependency C++17/CUDA program (Linux + Windows) with built-in Linux no-reboot GPU recovery:
 - `--mode dma-compute` (default): models the sustained workload that crashed every ~2–4 minutes by driving concurrent bidirectional pinned Host↔Device PCIe DMA (`cudaMemcpyAsync` H2D + D2H across non-blocking streams) alongside SM80+/SM120 INT8 Tensor Core MMA streaming and periodic 2-second quiet pauses that provoke PCIe/PM state transitions.
 - `--mode pulse`: the exact 20 ms duty-cycled (60% duty + 2 s pause) Tensor Core streaming kernel that triggered a standalone Xid 79 at **132 s**.
+- `--auto-recover` (Linux, via `sudo`): runs the CUDA worker in a forked child so the parent never holds `/dev/nvidia*`. If Xid 79 occurs, the child exits immediately and the parent automatically performs an ACPI slot power cycle (clearing Blackwell's latched WPR2), restores full Resizable BAR1 (e.g. 32 GiB), reloads the driver stack, and verifies CUDA compute—**without rebooting**. You can also run `--dry-run-recover` (read-only check) or `--recover-now` on demand.
 
 Every batch verifies exact deterministic DMA bytes and per-warp MMA sums so silent data/compute corruption is separated from bus loss.
 
 Download the prebuilt static-`cudart` Linux binary (`blackwell_xid79_repro-linux-x86_64`, no CUDA Toolkit required) from [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases/tag/v1.0.0) or build from source (`make`):
 
 ```bash
-./blackwell_xid79_repro --mode dma-compute --seconds 600 --pause-every 52 --dma-mib 256
-```
+# Run reproducer with automatic no-reboot GPU recovery + BAR1 restore if Xid 79 hits:
+sudo ./blackwell_xid79_repro --mode dma-compute --seconds 600 --pause-every 52 --dma-mib 256 --auto-recover
 
-**No-reboot GPU reset & restore after Xid 79** (clears latched WPR2 via ACPI slot power cycle and restores full 32 GiB Resizable BAR1 — always check with `--dry-run` first):
-
-```bash
-sudo bash blackwell_acpi_reset.sh --dry-run
-sudo bash blackwell_acpi_reset.sh
+# Check your GPU/bridge/ACPI slot safety without changing anything:
+sudo ./blackwell_xid79_repro --dry-run-recover
 ```
 
 ---
@@ -53,11 +51,10 @@ Tested on Intel Core Ultra 9 285K (Root Port `8086:ae4d`) + RTX 5090 GB202 (`10d
 
 | File | Purpose |
 |---|---|
-| `blackwell_xid79_repro.cu` | Cross-platform (Linux + Windows) standalone C++17 CUDA reproducer exercising concurrent bidirectional pinned PCIe DMA + INT8 Tensor Core MMA streaming + periodic 2 s pauses, with exact byte & arithmetic verification. |
+| `blackwell_xid79_repro.cu` | Cross-platform (Linux + Windows) standalone C++17 CUDA reproducer (`--mode dma-compute`, `--mode pulse`, `--mode pcie`) with built-in Linux no-reboot ACPI slot reset + 32 GiB BAR1 restore (`--auto-recover`, `--recover-now`, `--dry-run-recover`). |
 | `Makefile` | Builds `blackwell_xid79_repro` with static `cudart` (defaults to `ARCH=sm_120`). |
 | `install_pcie_harden_rules.sh` | **Tier-1 (zero kernel build)** Linux installer: applies stock RM registry DWORDs via `/etc/modprobe.d/90-blackwell-xid79-fix.conf` + `udev` rule keeping GPU (`.0`), companion HDA audio (`.1`), and upstream Root Port in `D0`. Reversible with `--remove`. |
 | `blackwell_pcie_harden_620.85.02.patch` | **Tier-2 (complete source patch)** clean unified diff against upstream `NVIDIA/open-gpu-kernel-modules` `620.85.02` (`patch -p1 --fuzz=0`). |
-| `blackwell_acpi_reset.sh` | **No-reboot GPU reset & restore:** recovers a Blackwell GPU after Xid 79 via ACPI slot power cycle (`acpi_call` `PXP._OFF` / `_ON` to clear latched WPR2) and restores full Resizable BAR1 (e.g. 32 GiB) without rebooting. |
 
 Prebuilt Linux `x86_64` reproducer binary (`blackwell_xid79_repro-linux-x86_64` + `SHA256SUMS`, static `cudart` so no CUDA Toolkit install is needed) is available on the [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases) page.
 
