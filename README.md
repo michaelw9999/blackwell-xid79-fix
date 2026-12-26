@@ -7,6 +7,18 @@ Standalone CUDA reproducer (source + prebuilt Linux binary) and source-only Linu
 
 ---
 
+## Reproducing Xid 79 in ~2–4 Minutes
+
+**How it works:** `blackwell_xid79_repro` is a zero-dependency C++17/CUDA program (Linux + Windows) that continuously drives concurrent bidirectional pinned Host↔Device PCIe Gen5 DMA bursts (`cudaMemcpyAsync` H2D + D2H across non-blocking streams) alongside sustained SM80+/SM120 INT8 Tensor Core MMA streaming, interrupted by periodic 2-second quiet pauses that provoke PCIe/PM state transitions (plus a `--mode pulse` 20 ms duty-cycled compute-only mode). Every batch verifies exact deterministic DMA bytes and per-warp MMA sums so silent data/compute corruption is separated from bus loss. On an unhardened Blackwell Gen5 link, this envelope reproduces Xid 79 within **~2–4 minutes** with no external datasets or libraries.
+
+Download the prebuilt static-`cudart` Linux binary (`blackwell_xid79_repro-linux-x86_64`, no CUDA Toolkit required) from [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases/tag/v1.0.0) or build from source (`make`):
+
+```bash
+./blackwell_xid79_repro --mode dma-compute --seconds 600 --pause-every 52 --dma-mib 256
+```
+
+---
+
 ## Root Cause & Summary of Findings
 
 **Root cause:** Under sustained compute and PCIe Gen5 DMA bursts, the stock Blackwell open driver leaves four competing PCIe/power-management paths active at the same time: the GPU's companion HDMI/HDA audio device (`.1`) can independently sleep into `D3hot` while the GPU (`.0`) is active, PMU/GSP firmware can still trigger dynamic PCIe link-speed/ASPM/L1SS transitions behind the OS, the driver explicitly skips GeForce RTX 50-series cards when widening PCIe Completion Timeouts (`kbifSetCompletionTimeout_GB202`), and Root Port/GPU Common Clock (`CommClk`) mismatches are left un-re-equalized. Together, those state transitions cause a healthy physical PCIe Gen5 link (with zero prior replays or errors) to drop abruptly within `<2 ms`, producing an instant Xid 79 ("GPU has fallen off the bus"). Locking PCIe link speed and `D0` state across the Root Port, GPU, and companion HDA audio, widening GeForce Completion Timeout, and masking GSP ASPM/L1SS—while keeping normal GPU power gating (`ELPG`/`FGPG`) enabled—eliminates the crash with zero performance loss.
