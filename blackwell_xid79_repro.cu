@@ -209,6 +209,7 @@ GPU_BUS="${GPU%:*.*}"
 GPU_SHORT="${GPU#0000:}"
 BRIDGE_SHORT="${BRIDGE#0000:}"
 AUD="${GPU%.*}.1"
+AUD_SHORT="${AUD#0000:}"
 
 if [ -z "$ACPI_PXP" ] && [ -f "/sys/bus/pci/devices/$BRIDGE/firmware_node/path" ]; then
     rp_acpi=$(cat "/sys/bus/pci/devices/$BRIDGE/firmware_node/path" 2>/dev/null || true)
@@ -279,6 +280,52 @@ acpi_call() {
 
 modprobe acpi_call 2>/dev/null || true
 if [ -e /proc/acpi/call ] && [ -n "$ACPI_PXP" ]; then
+    # Detach live endpoints BEFORE removing the root bridge.
+    # If the GPU still responds on the bus (e.g. half-wedged at 10de with Mem+/BME+ or
+    # after a cold-POR self-reset), removing the bridge directly underneath live children
+    # can hang the PCIe root complex or wedge snd_hda_intel teardown.
+    gpu_vid_pre=$(setpci -s "$GPU_SHORT" 00.w 2>/dev/null || echo ffff)
+    gpu_cmd_pre=$(setpci -s "$GPU_SHORT" COMMAND 2>/dev/null || echo 0000)
+    aud_vid_pre=$(setpci -s "$AUD_SHORT" 00.w 2>/dev/null || echo ffff)
+    aud_cmd_pre=$(setpci -s "$AUD_SHORT" COMMAND 2>/dev/null || echo 0000)
+    if [ "$gpu_vid_pre" = "10de" ] || [ "$aud_vid_pre" = "10de" ]; then
+        log "endpoint still responds on bus (gpu=$gpu_vid_pre cmd=0x$gpu_cmd_pre aud=$aud_vid_pre aud_cmd=0x$aud_cmd_pre); detaching children before bridge remove"
+        if [ -L "/sys/bus/pci/devices/$AUD/driver" ]; then
+            aud_drv=$(basename "$(readlink -f "/sys/bus/pci/devices/$AUD/driver")")
+            if [ "$aud_drv" = "snd_hda_intel" ] && [ $(( 0x${aud_cmd_pre:-0} & 2 )) -eq 0 ]; then
+                log "WARNING: $AUD has Mem- (0x$aud_cmd_pre) with snd_hda_intel bound; skipping unsafe unbind"
+            else
+                log "unbinding $AUD from $aud_drv"
+                timeout 10 sh -c "printf '%s' '$AUD' > '/sys/bus/pci/devices/$AUD/driver/unbind'" 2>/dev/null || \
+                    log "WARNING: unbind of $AUD ($aud_drv) timed out; continuing"
+            fi
+        fi
+        [ "$gpu_vid_pre" = "10de" ] && setpci -s "$GPU_SHORT" COMMAND=0000:0007 2>/dev/null || true
+        if [ "$aud_vid_pre" = "10de" ] && [ ! -L "/sys/bus/pci/devices/$AUD/driver" ]; then
+            setpci -s "$AUD_SHORT" COMMAND=0000:0007 2>/dev/null || true
+        fi
+        for dev in "$AUD" "$GPU"; do
+            if [ "$dev" = "$AUD" ] && [ -L "/sys/bus/pci/devices/$AUD/driver" ]; then
+                continue
+            fi
+            if [ -e "/sys/bus/pci/devices/$dev/remove" ]; then
+                log "removing child endpoint $dev"
+                timeout 10 sh -c "echo 1 > '/sys/bus/pci/devices/$dev/remove'" 2>/dev/null || \
+                    log "WARNING: remove of $dev timed out; continuing"
+            fi
+        done
+        sleep 1
+        # Only assert pre-PXP SBR if the GPU still had Mem/BME enabled (half-wedged live link).
+        # If the GPU already self-reset (Mem-/BME- == 0), skip pre-PXP SBR so PXP._OFF power-cycles cleanly.
+        if [ $(( 0x${gpu_cmd_pre:-0} & 6 )) -ne 0 ]; then
+            log "GPU still had Mem/BME active (0x$gpu_cmd_pre); asserting Secondary Bus Reset on $BRIDGE_SHORT"
+            setpci -s "$BRIDGE_SHORT" BRIDGE_CONTROL=40:40 2>/dev/null || true
+            sleep 0.1
+            setpci -s "$BRIDGE_SHORT" BRIDGE_CONTROL=00:40 2>/dev/null || true
+            sleep 0.5
+        fi
+    fi
+
     [ -e "/sys/bus/pci/devices/$BRIDGE" ] && { echo 1 > "/sys/bus/pci/devices/$BRIDGE/remove"; sleep 3; }
     log "calling ${ACPI_PXP}._OFF (holding ${OFF_HOLD_S}s to clear WPR2)"
     acpi_call "${ACPI_PXP}._OFF" >/dev/null
@@ -288,6 +335,24 @@ if [ -e /proc/acpi/call ] && [ -n "$ACPI_PXP" ]; then
     sleep 4
     echo 1 > /sys/bus/pci/rescan
     sleep 8
+
+    # If the GPU failed to re-enumerate OR came up as un-strapped GB202 (10de:2b80),
+    # perform one clean second PXP._OFF -> PXP._ON power cycle instead of an in-band SBR.
+    post_did=$(setpci -s "$GPU_SHORT" 02.w 2>/dev/null || echo ffff)
+    if [ ! -e "/sys/bus/pci/devices/$GPU" ] || [ "$post_did" = "2b80" ]; then
+        log "GPU absent or un-strapped (did=$post_did); running clean second ${ACPI_PXP}._OFF/._ON cycle"
+        for dev in "$AUD" "$GPU"; do
+            [ -e "/sys/bus/pci/devices/$dev/remove" ] && { echo 1 > "/sys/bus/pci/devices/$dev/remove" 2>/dev/null || true; }
+        done
+        sleep 1
+        [ -e "/sys/bus/pci/devices/$BRIDGE" ] && { echo 1 > "/sys/bus/pci/devices/$BRIDGE/remove" 2>/dev/null || true; sleep 3; }
+        acpi_call "${ACPI_PXP}._OFF" >/dev/null
+        sleep "$OFF_HOLD_S"
+        acpi_call "${ACPI_PXP}._ON" >/dev/null
+        sleep 4
+        echo 1 > /sys/bus/pci/rescan
+        sleep 8
+    fi
 else
     log "acpi_call or ACPI_PXP unavailable; attempting Secondary Bus Reset fallback"
     [ -e "/sys/bus/pci/devices/$BRIDGE" ] || { echo 1 > /sys/bus/pci/rescan; sleep 3; }
@@ -304,12 +369,13 @@ fi
 MAXSPEED=$(cat "/sys/bus/pci/devices/$BRIDGE/max_link_speed" 2>/dev/null || echo "")
 for i in $(seq 1 30); do
     vid=$(setpci -s "$GPU_SHORT" 00.w 2>/dev/null || true)
+    did=$(setpci -s "$GPU_SHORT" 02.w 2>/dev/null || true)
     sp=$(cat "/sys/bus/pci/devices/$GPU/current_link_speed" 2>/dev/null || true)
-    if [ "$vid" = "10de" ] && { [ -z "$MAXSPEED" ] || [ "$sp" = "$MAXSPEED" ]; }; then
+    if [ "$vid" = "10de" ] && [ "$did" != "2b80" ] && { [ -z "$MAXSPEED" ] || [ "$sp" = "$MAXSPEED" ]; }; then
         sleep 2
         sp2=$(cat "/sys/bus/pci/devices/$GPU/current_link_speed" 2>/dev/null || true)
         if [ -z "$MAXSPEED" ] || [ "$sp2" = "$MAXSPEED" ]; then
-            log "POSTed after ~$((i * 2))s ($sp2)"
+            log "POSTed after ~$((i * 2))s ($sp2, ${vid}:${did})"
             break
         fi
     fi

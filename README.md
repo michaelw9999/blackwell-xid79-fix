@@ -18,7 +18,7 @@ This system hit **17 confirmed Xid 79 crashes in one week**, reproducibly droppi
 
 Every batch verifies exact deterministic DMA bytes and per-warp MMA sums so silent data/compute corruption is separated from bus loss.
 
-Download the prebuilt static-`cudart` Linux binary (`blackwell_xid79_repro-linux-x86_64`, no CUDA Toolkit required) from [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases/tag/v1.0.0) or build from source (`make`):
+Download the prebuilt static-`cudart` Linux binary (`blackwell_xid79_repro-linux-x86_64`, no CUDA Toolkit required) from [Releases](https://github.com/michaelw9999/blackwell-xid79-fix/releases/latest) or build from source (`make`):
 
 ```bash
 # Run reproducer with automatic no-reboot GPU recovery + BAR1 restore if Xid 79 hits:
