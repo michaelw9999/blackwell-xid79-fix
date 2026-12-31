@@ -34,17 +34,38 @@ EOF
 
 cat >"$UDEVRULE" <<'EOF'
 # Keep NVIDIA GPU (.0), companion HDA audio function (.1), and their upstream PCIe bridge in D0.
-ACTION=="add|change", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030000|0x030200|0x040300", ATTR{power/control}="on", ATTR{d3cold_allowed}="0"
-ACTION=="add|change", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030000|0x030200", RUN+="/bin/sh -c 'p=/sys$env{DEVPATH}/..; [ -w $p/power/control ] && echo on > $p/power/control; [ -w $p/d3cold_allowed ] && echo 0 > $p/d3cold_allowed; true'"
+# Match add|bind|change|move so initramfs boot handoff is covered and distro 71-nvidia.rules
+# (which sets power/control=auto on ACTION=="add|bind") cannot override it.
+ACTION=="add|bind|change|move", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030000|0x030200|0x040300", TEST=="power/control", ATTR{power/control}="on"
+ACTION=="add|bind|change|move", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030000|0x030200|0x040300", TEST=="d3cold_allowed", ATTR{d3cold_allowed}="0"
+ACTION=="add|bind|change|move", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x030000|0x030200", RUN+="/bin/sh -c '[ -w /sys$devpath/../power/control ] && echo on > /sys$devpath/../power/control; [ -w /sys$devpath/../d3cold_allowed ] && echo 0 > /sys$devpath/../d3cold_allowed; true'"
 EOF
 
+if udevadm verify --help >/dev/null 2>&1; then
+    udevadm verify "$UDEVRULE"
+fi
 udevadm control --reload-rules
-udevadm trigger --subsystem-match=pci --attr-match=vendor=0x10de || true
+udevadm trigger --action=change --subsystem-match=pci --attr-match=vendor=0x10de || true
+udevadm settle || true
 
 echo "Installed:"
 echo "  $MODCONF"
 echo "  $UDEVRULE"
+echo "Live PCIe power state:"
+for d in /sys/bus/pci/devices/*; do
+    [ -f "$d/vendor" ] && [ "$(cat "$d/vendor" 2>/dev/null)" = "0x10de" ] || continue
+    cls=$(cat "$d/class" 2>/dev/null || true)
+    case "$cls" in 0x030000|0x030200|0x040300)
+        bdf=$(basename "$d")
+        echo "  $bdf (class=$cls): power/control=$(cat "$d/power/control" 2>/dev/null || echo n/a) d3cold_allowed=$(cat "$d/d3cold_allowed" 2>/dev/null || echo n/a)"
+        case "$cls" in 0x030000|0x030200)
+            pdir=$(dirname "$(readlink -f "$d")")
+            pbdf=$(basename "$pdir")
+            echo "    upstream $pbdf: power/control=$(cat "$pdir/power/control" 2>/dev/null || echo n/a) d3cold_allowed=$(cat "$pdir/d3cold_allowed" 2>/dev/null || echo n/a)"
+        ;; esac
+    ;; esac
+done
 echo "Next steps:"
-echo "  1. Add 'pcie_aspm=off' to your kernel boot command line if BIOS ASPM cannot be disabled."
+echo "  1. Disable PCIe ASPM in BIOS, or add 'pcie_aspm=off pcie_port_pm=off' to your kernel boot command line."
 echo "  2. Rebuild initramfs so early-loaded nvidia picks up $MODCONF (e.g. mkinitcpio -P / dracut --regenerate-all / update-initramfs -u)."
 echo "  3. Reboot (or cleanly reload the nvidia kernel modules)."
