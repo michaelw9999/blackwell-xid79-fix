@@ -1,7 +1,8 @@
-diff -ruN a/kernel-open/common/inc/nv-linux.h b/kernel-open/common/inc/nv-linux.h
---- a/kernel-open/common/inc/nv-linux.h	2026-12-26 14:38:55.549858038 -0800
-+++ b/kernel-open/common/inc/nv-linux.h	2026-12-26 14:38:55.585157869 -0800
-@@ -1408,8 +1408,15 @@
+diff --git a/kernel-open/common/inc/nv-linux.h b/kernel-open/common/inc/nv-linux.h
+index 27669f8..212d1ec 100644
+--- a/kernel-open/common/inc/nv-linux.h
++++ b/kernel-open/common/inc/nv-linux.h
+@@ -1408,8 +1408,15 @@ typedef struct nv_linux_state_s {
  
      /* Suppress duplicate TDISP XIDs from one PCI recovery event. */
      atomic_t tdisp_aer_reported;
@@ -17,33 +18,11 @@ diff -ruN a/kernel-open/common/inc/nv-linux.h b/kernel-open/common/inc/nv-linux.
  extern nv_linux_state_t *nv_linux_devices;
  
  /*
-diff -ruN a/kernel-open/nvidia/nv.c b/kernel-open/nvidia/nv.c
---- a/kernel-open/nvidia/nv.c	2026-12-26 14:38:55.553858040 -0800
-+++ b/kernel-open/nvidia/nv.c	2026-12-26 14:38:55.585523860 -0800
-@@ -4901,7 +4901,7 @@
- )
- {
-     NV_STATUS status = NV_OK;
--    struct pci_dev *pci_dev;
-+    struct pci_dev *pci_dev = NULL;
- #if defined(NV_PM_RUNTIME_AVAILABLE) && defined(NV_PM_DOMAIN_AVAILABLE)
-     struct pci_bus *bus;
-     struct pci_host_bridge *bridge;
-@@ -4965,6 +4965,10 @@
- 
-         if (status == NV_OK)
-         {
-+            if (pci_dev != NULL)
-+            {
-+                nv_bw_reapply_pcie_harden(pci_dev, nvl);
-+            }
-             nvidia_modeset_resume(nv->gpu_id);
-             nv->flags &= ~NV_FLAG_SUSPENDED;
-         }
-diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
---- a/kernel-open/nvidia/nv-pci.c	2026-12-26 14:38:55.551858038 -0800
-+++ b/kernel-open/nvidia/nv-pci.c	2026-12-26 14:38:55.586017984 -0800
-@@ -43,6 +43,642 @@
+diff --git a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
+index ccc2bcf..18e136d 100644
+--- a/kernel-open/nvidia/nv-pci.c
++++ b/kernel-open/nvidia/nv-pci.c
+@@ -43,6 +43,736 @@
  #include "nv-vgpu-vfio-interface.h"
  #endif
  #include <linux/completion.h>
@@ -64,6 +43,30 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +#endif
 +#ifndef PCI_EXP_LNKCTL_HAWD
 +#define PCI_EXP_LNKCTL_HAWD         0x0200
++#endif
++#ifndef PCI_EXP_LNKCTL_LBMIE
++#define PCI_EXP_LNKCTL_LBMIE        0x0400
++#endif
++#ifndef PCI_EXP_LNKCTL_LABIE
++#define PCI_EXP_LNKCTL_LABIE        0x0800
++#endif
++#ifndef PCI_EXP_LNKSTA_LBMS
++#define PCI_EXP_LNKSTA_LBMS         0x4000
++#endif
++#ifndef PCI_EXP_LNKSTA_LABS
++#define PCI_EXP_LNKSTA_LABS         0x8000
++#endif
++#ifndef PCI_EXT_CAP_ID_PTM
++#define PCI_EXT_CAP_ID_PTM          0x1F
++#endif
++#ifndef PCI_PTM_CTRL
++#define PCI_PTM_CTRL                0x08
++#endif
++#ifndef PCI_PTM_CTRL_ENABLE
++#define PCI_PTM_CTRL_ENABLE         0x00000001
++#endif
++#ifndef PCI_PTM_CTRL_ROOT
++#define PCI_PTM_CTRL_ROOT           0x00000002
 +#endif
 +#ifndef PCI_EXP_LNKCTL2_HASD
 +#define PCI_EXP_LNKCTL2_HASD        0x0020
@@ -138,7 +141,7 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +static int nv_bw_pcie_harden = 1;
 +module_param_named(blackwell_pcie_harden, nv_bw_pcie_harden, int, 0644);
 +MODULE_PARM_DESC(blackwell_pcie_harden,
-+                 "Blackwell PCIe link hardening: full Gen5 PerformEqu re-equalization after CommClk sync, NoEqualizationNeededDis on RP+GPU, raise RP/GPU/HDA CTO + optional Range-AB endpoint TimeoutDis, HAWD/HASD, clear ASPM/L1SS/CLKPM, lock RP/GPU/HDA D0, clear stale AER/RootSta/LaneErrStat/DevSta (0=off, 1=on)");
++                 "Blackwell PCIe link hardening: full Gen5 PerformEqu re-equalization after CommClk sync and post-ReBAR Gen5 probe, NoEqualizationNeededDis on RP+GPU, raise RP/GPU/HDA CTO + optional Range-AB endpoint TimeoutDis, HAWD/HASD, clear ASPM/L1SS/CLKPM/BWInt/unused PTM, lock RP/GPU/HDA D0, clear stale AER/RootSta/LaneErrStat/DevSta/LBMS/LABS (0=off, 1=on)");
 +
 +static int nv_bw_pcie_cto_dis = 1;
 +module_param_named(blackwell_pcie_cto_dis, nv_bw_pcie_cto_dis, int, 0644);
@@ -227,6 +230,34 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +
 +    pci_write_config_dword(dev, pos + PCI_L1SS_CTL1,
 +                           ctl1 & ~PCI_L1SS_CTL1_L1SS_MASK);
++    return NV_TRUE;
++}
++
++static NvBool nv_bw_disable_unused_ptm(struct pci_dev *bridge,
++                                       struct pci_dev *pci_dev)
++{
++    int rp_pos;
++    u32 ctrl = 0, new_ctrl = 0;
++
++    if (!bridge || !pci_dev || !pci_is_pcie(bridge) || !pci_is_pcie(pci_dev))
++        return NV_FALSE;
++
++    /* Leave PTM untouched if the endpoint advertises PCIe PTM */
++    if (pci_find_ext_capability(pci_dev, PCI_EXT_CAP_ID_PTM) != 0)
++        return NV_FALSE;
++
++    rp_pos = pci_find_ext_capability(bridge, PCI_EXT_CAP_ID_PTM);
++    if (!rp_pos)
++        return NV_FALSE;
++
++    if (pci_read_config_dword(bridge, rp_pos + PCI_PTM_CTRL, &ctrl) != 0)
++        return NV_FALSE;
++
++    new_ctrl = ctrl & ~(PCI_PTM_CTRL_ENABLE | PCI_PTM_CTRL_ROOT);
++    if (new_ctrl == ctrl)
++        return NV_FALSE;
++
++    pci_write_config_dword(bridge, rp_pos + PCI_PTM_CTRL, new_ctrl);
 +    return NV_TRUE;
 +}
 +
@@ -331,6 +362,19 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +        cleared = NV_TRUE;
 +    }
 +
++    /* 4. Clear Root Port Link Bandwidth Management / Autonomous Status (RW1C) */
++    if (is_root_port)
++    {
++        u16 lnksta = 0;
++        if (pcie_capability_read_word(dev, PCI_EXP_LNKSTA, &lnksta) == 0 &&
++            (lnksta & (PCI_EXP_LNKSTA_LBMS | PCI_EXP_LNKSTA_LABS)) != 0U)
++        {
++            pcie_capability_write_word(dev, PCI_EXP_LNKSTA,
++                                       lnksta & (PCI_EXP_LNKSTA_LBMS | PCI_EXP_LNKSTA_LABS));
++            cleared = NV_TRUE;
++        }
++    }
++
 +    return cleared;
 +}
 +
@@ -428,9 +472,11 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +
 +static void nv_bw_harden_lnkctl(struct pci_dev *dev,
 +                                   NvBool clear_clkpm,
++                                   NvBool clear_bwint,
 +                                   int max_gen,
 +                                   NvBool allow_retrain,
 +                                   NvBool *cleared_clkpm_out,
++                                   NvBool *cleared_bwint_out,
 +                                   NvBool *hawd_set_out,
 +                                   NvBool *hasd_set_out,
 +                                   NvBool *need_retrain_out)
@@ -440,6 +486,8 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +    u16 lnksta = 0;
 +    NvBool need_retrain = NV_FALSE;
 +
++    if (cleared_bwint_out)
++        *cleared_bwint_out = NV_FALSE;
 +    if (hawd_set_out)
 +        *hawd_set_out = NV_FALSE;
 +    if (hasd_set_out)
@@ -460,6 +508,14 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +            new_lnkctl &= ~PCI_EXP_LNKCTL_CLKREQ_EN;
 +            if (cleared_clkpm_out)
 +                *cleared_clkpm_out = NV_TRUE;
++        }
++        /* Disable Root Port Link Bandwidth / Autonomous BW Notification IRQs
++         * (pcie_bwctrl LBMIE/LABIE) so transient Gen5 link events do not fire portdrv MSIs. */
++        if (clear_bwint && (new_lnkctl & (PCI_EXP_LNKCTL_LBMIE | PCI_EXP_LNKCTL_LABIE)))
++        {
++            new_lnkctl &= ~(PCI_EXP_LNKCTL_LBMIE | PCI_EXP_LNKCTL_LABIE);
++            if (cleared_bwint_out)
++                *cleared_bwint_out = NV_TRUE;
 +        }
 +        if (new_lnkctl != lnkctl)
 +            pcie_capability_write_word(dev, PCI_EXP_LNKCTL, new_lnkctl);
@@ -510,6 +566,8 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +    NvBool rp_lacks_clkpm = NV_FALSE;
 +    NvBool cleared_clkpm = NV_FALSE;
 +    NvBool cleared_l1ss = NV_FALSE;
++    NvBool cleared_bwint = NV_FALSE;
++    NvBool cleared_ptm = NV_FALSE;
 +    NvBool cleared_err = NV_FALSE;
 +    NvBool rp_hawd = NV_FALSE, rp_hasd = NV_FALSE;
 +    NvBool gpu_hawd = NV_FALSE, gpu_hasd = NV_FALSE;
@@ -559,23 +617,37 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +        }
 +    }
 +
-+    /* 4. Clear ASPM/L1SS/unsupported ClockPM, enforce full Gen5 EQ on Phy32Ctl, set HAWD + HASD */
++    /* 4. Clear ASPM/L1SS/unsupported ClockPM/BWInt/unused PTM, enforce full Gen5 EQ on Phy32Ctl, set HAWD + HASD */
 +    if (bridge)
 +    {
 +        if (nv_bw_disable_l1ss(bridge))
 +            cleared_l1ss = NV_TRUE;
++        if (nv_bw_disable_unused_ptm(bridge, pci_dev))
++            cleared_ptm = NV_TRUE;
 +        nv_bw_harden_phy32_ctl(bridge);
-+        nv_bw_harden_lnkctl(bridge, NV_FALSE, nv_bw_pcie_max_gen,
-+                               !is_resume, NULL, &rp_hawd, &rp_hasd, &need_retrain);
++        nv_bw_harden_lnkctl(bridge, NV_FALSE, NV_TRUE, nv_bw_pcie_max_gen,
++                               !is_resume, NULL, &cleared_bwint, &rp_hawd, &rp_hasd, &need_retrain);
 +    }
 +
 +    if (nv_bw_disable_l1ss(pci_dev))
 +        cleared_l1ss = NV_TRUE;
 +    nv_bw_harden_phy32_ctl(pci_dev);
-+    nv_bw_harden_lnkctl(pci_dev, rp_lacks_clkpm, nv_bw_pcie_max_gen,
-+                           NV_FALSE, &cleared_clkpm, &gpu_hawd, &gpu_hasd, NULL);
++    nv_bw_harden_lnkctl(pci_dev, rp_lacks_clkpm, NV_FALSE, nv_bw_pcie_max_gen,
++                           NV_FALSE, &cleared_clkpm, NULL, &gpu_hawd, &gpu_hasd, NULL);
 +
-+    /* 5. Perform one clean link retrain + full Gen5 Phase 1-3 re-equalization if CommClk or max_gen changed */
++    /* 5. Perform one clean link retrain + full Gen5 Phase 1-3 re-equalization when CommClk/max_gen
++     *    changed OR on initial post-ReBAR Gen5 probe after ASPM/L1SS/ClockPM/BWInt/PTM are cleared. */
++    if (bridge && !is_resume && !need_retrain && nv_bw_pcie_max_gen == 0 &&
++        pci_resource_len(pci_dev, 1) >= (1ULL << 30))
++    {
++        u16 cur_lnksta = 0;
++        if (pcie_capability_read_word(bridge, PCI_EXP_LNKSTA, &cur_lnksta) == 0 &&
++            (cur_lnksta & 0x000fU) == 5U)
++        {
++            need_retrain = NV_TRUE;
++            perform_equ = NV_TRUE;
++        }
++    }
 +    if (need_retrain && bridge)
 +        nv_bw_retrain_wait(bridge, perform_equ);
 +
@@ -605,8 +677,8 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +        pci_d3cold_disable(fn1);
 +        if (nv_bw_disable_l1ss(fn1))
 +            cleared_l1ss = NV_TRUE;
-+        nv_bw_harden_lnkctl(fn1, rp_lacks_clkpm, 0, NV_FALSE,
-+                               NULL, NULL, NULL, NULL);
++        nv_bw_harden_lnkctl(fn1, rp_lacks_clkpm, NV_FALSE, 0, NV_FALSE,
++                               NULL, NULL, NULL, NULL, NULL);
 +        if (!nvl->bw_fn1_pm_forbidden)
 +        {
 +            pm_runtime_forbid(&fn1->dev);
@@ -629,7 +701,7 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +    }
 +
 +    nv_printf(NV_DBG_ERRORS,
-+              "NVRM: Blackwell PCIe harden%s %04x:%02x:%02x.%x: rp_cto=0x%x gpu_cto=0x%x(dis=%u) fn1_cto=0x%x(dis=%u) ccc=%u/%u(fix=%u) eq32=%u/%u(peq=%u,prec=%u/%u) rp_hawd=%u rp_hasd=%u gpu_hawd=%u gpu_hasd=%u l1ss_clr=%u clkpm_clr=%u err_clr=%u d0=%u/%u/%u max_gen=%d\n",
++              "NVRM: Blackwell PCIe harden%s %04x:%02x:%02x.%x: rp_cto=0x%x gpu_cto=0x%x(dis=%u) fn1_cto=0x%x(dis=%u) ccc=%u/%u(fix=%u) eq32=%u/%u(peq=%u,prec=%u/%u) rp_hawd=%u rp_hasd=%u gpu_hawd=%u gpu_hasd=%u l1ss_clr=%u clkpm_clr=%u bwint_clr=%u ptm_clr=%u err_clr=%u d0=%u/%u/%u max_gen=%d\n",
 +              is_resume ? " (resume)" : "",
 +              NV_PCI_DOMAIN_NUMBER(pci_dev), NV_PCI_BUS_NUMBER(pci_dev),
 +              NV_PCI_SLOT_NUMBER(pci_dev), PCI_FUNC(pci_dev->devfn),
@@ -640,7 +712,8 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
 +              (unsigned)rp_precode, (unsigned)gpu_precode,
 +              (unsigned)rp_hawd, (unsigned)rp_hasd,
 +              (unsigned)gpu_hawd, (unsigned)gpu_hasd,
-+              (unsigned)cleared_l1ss, (unsigned)cleared_clkpm, (unsigned)cleared_err,
++              (unsigned)cleared_l1ss, (unsigned)cleared_clkpm,
++              (unsigned)cleared_bwint, (unsigned)cleared_ptm, (unsigned)cleared_err,
 +              (unsigned)nvl->bw_rp_pm_forbidden,
 +              (unsigned)nvl->bw_gpu_pm_forbidden,
 +              (unsigned)nvl->bw_fn1_pm_forbidden,
@@ -686,7 +759,7 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
  #include <linux/iommu.h>
  #include <linux/kthread.h>
  
-@@ -1187,6 +1823,8 @@
+@@ -1187,6 +1917,8 @@ nv_pci_probe_body
      nvl->pci_dev           = pci_dev;
      nvl->dma_dev.dev       = nvl->dev;
  
@@ -695,7 +768,7 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
      nv->pci_info.vendor_id = pci_dev->vendor;
      nv->pci_info.device_id = pci_dev->device;
      nv->subsystem_id       = pci_dev->subsystem_device;
-@@ -1536,6 +2174,7 @@
+@@ -1536,6 +2268,7 @@ err_remove_minor:
  err_add_device:
      rm_cleanup_dynamic_power_management(sp, nv);
      nv_pm_deinit_dynamic(nvl);
@@ -703,7 +776,7 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
      pm_vt_switch_unregister(nvl->dev);
      nv_linux_stop_open_q(nvl);
  err_gpu_lost:
-@@ -1804,6 +2443,7 @@
+@@ -1804,6 +2537,7 @@ static void nv_pci_remove_helper(struct pci_dev *pci_dev, bool block_if_gpu_in_u
      }
  
      nv_pm_deinit_dynamic(nvl);
@@ -711,10 +784,35 @@ diff -ruN a/kernel-open/nvidia/nv-pci.c b/kernel-open/nvidia/nv-pci.c
  
      if (atomic64_read(&nvl->usage_count) == 0)
      {
-diff -ruN a/src/nvidia/arch/nvalloc/unix/src/osinit.c b/src/nvidia/arch/nvalloc/unix/src/osinit.c
---- a/src/nvidia/arch/nvalloc/unix/src/osinit.c	2026-12-26 14:38:55.555858041 -0800
-+++ b/src/nvidia/arch/nvalloc/unix/src/osinit.c	2026-12-26 14:38:55.586174340 -0800
-@@ -2833,10 +2833,79 @@
+diff --git a/kernel-open/nvidia/nv.c b/kernel-open/nvidia/nv.c
+index 4a65676..27f966b 100644
+--- a/kernel-open/nvidia/nv.c
++++ b/kernel-open/nvidia/nv.c
+@@ -4901,7 +4901,7 @@ nvidia_resume(
+ )
+ {
+     NV_STATUS status = NV_OK;
+-    struct pci_dev *pci_dev;
++    struct pci_dev *pci_dev = NULL;
+ #if defined(NV_PM_RUNTIME_AVAILABLE) && defined(NV_PM_DOMAIN_AVAILABLE)
+     struct pci_bus *bus;
+     struct pci_host_bridge *bridge;
+@@ -4965,6 +4965,10 @@ nvidia_resume(
+ 
+         if (status == NV_OK)
+         {
++            if (pci_dev != NULL)
++            {
++                nv_bw_reapply_pcie_harden(pci_dev, nvl);
++            }
+             nvidia_modeset_resume(nv->gpu_id);
+             nv->flags &= ~NV_FLAG_SUSPENDED;
+         }
+diff --git a/src/nvidia/arch/nvalloc/unix/src/osinit.c b/src/nvidia/arch/nvalloc/unix/src/osinit.c
+index 04d0b13..ad39d05 100644
+--- a/src/nvidia/arch/nvalloc/unix/src/osinit.c
++++ b/src/nvidia/arch/nvalloc/unix/src/osinit.c
+@@ -2833,10 +2833,118 @@ static void initUnixSpecificRegistry(
      OBJGPU *pGpu
  )
  {
@@ -726,12 +824,14 @@ diff -ruN a/src/nvidia/arch/nvalloc/unix/src/osinit.c b/src/nvidia/arch/nvalloc/
      osWriteRegistryDword(pGpu, "RMForcePcieConfigSave", 1);
  
 +    // Blackwell PCIe Xid-79 hardening (overridable via
-+    // NVreg_RegistryDwords="BlackwellPcieHarden=0|1|5", default=1):
-+    //   bit 0 (0x1): lock PCIe link speed at load, disable PMU Gen-switching, FLR, and
-+    //                aggressive ASPM, extend GSP heartbeat (30s) & RPC reset threshold (6).
-+    //   bit 2 (0x4): optional Gen5 disable (diagnostic Gen4 cap).
-+    // NOTE: Deliberately preserves default ELPG / FGPG / RMPowerFeature (disabling them on
-+    // GeForce Blackwell wastes ~54-79W and increases Xid 79 frequency).
++    // NVreg_RegistryDwords="BlackwellPcieHarden=...", default=1):
++    //   bit 0 (0x01): lock PCIe link speed at load, disable PMU Gen-switching, FLR, and
++    //                 aggressive ASPM, extend GSP heartbeat (30s) & RPC reset threshold (6).
++    //   bit 2 (0x04): opt-in Gen5 disable (diagnostic Gen4 cap).
++    //   bit 3 (0x08): opt-in DisableDynamicPstate=1 (locks P0; increases idle clocks/power, OFF by default).
++    //   bit 4 (0x10): opt-in disable micro-idle ELPG/FGPG/SysClkSd WITHOUT RMPowerFeature=0x55455555
++    //                 active power bloat (OFF by default; e.g. mask=25 (0x19) for dedicated headless rigs).
++    // NOTE: Default (mask=1) preserves normal idle P8 downclocking and default ELPG/FGPG power gating.
 +    if (osReadRegistryDword(pGpu, "BlackwellPcieHarden", &existing) == NV_OK)
 +    {
 +        harden = existing;
@@ -785,18 +885,56 @@ diff -ruN a/src/nvidia/arch/nvalloc/unix/src/osinit.c b/src/nvidia/arch/nvalloc/
 +        }
 +    }
 +
-+    NV_PRINTF(LEVEL_NOTICE,
-+              "Blackwell RM PCIe harden: mask=0x%x pcie_link=0x%x flr_dis=%u pmu_gensw=%u hb_ms=%u\n",
-+              harden, appliedLinkSpeed,
-+              (unsigned)((harden & 0x1U) != 0U),
-+              (unsigned)((harden & 0x1U) == 0U),
-+              ((harden & 0x1U) != 0U) ? 30000U : 0U);
++    if ((harden & 0x8U) != 0U)
++    {
++        if (osReadRegistryDword(pGpu, "DisableDynamicPstate", &existing) != NV_OK)
++        {
++            osWriteRegistryDword(pGpu, "DisableDynamicPstate", 1U);
++        }
++    }
++
++    if ((harden & 0x10U) != 0U)
++    {
++        if (osReadRegistryDword(pGpu, "RMElpg", &existing) != NV_OK)
++        {
++            osWriteRegistryDword(pGpu, "RMElpg", 0U);
++        }
++        if (osReadRegistryDword(pGpu, "RmLpwrSeqFgpg", &existing) != NV_OK)
++        {
++            osWriteRegistryDword(pGpu, "RmLpwrSeqFgpg", 0U);
++        }
++        if (osReadRegistryDword(pGpu, "RmLpwrSysClkSd", &existing) != NV_OK)
++        {
++            osWriteRegistryDword(pGpu, "RmLpwrSysClkSd", 0U);
++        }
++    }
++
++    {
++        NvU32 elpgVal = 1U, fgpgVal = 1U, sysClkSdVal = 1U, dynPstateDisVal = 0U;
++        if (osReadRegistryDword(pGpu, "RMElpg", &existing) == NV_OK)
++            elpgVal = existing;
++        if (osReadRegistryDword(pGpu, "RmLpwrSeqFgpg", &existing) == NV_OK)
++            fgpgVal = existing;
++        if (osReadRegistryDword(pGpu, "RmLpwrSysClkSd", &existing) == NV_OK)
++            sysClkSdVal = existing;
++        if (osReadRegistryDword(pGpu, "DisableDynamicPstate", &existing) == NV_OK)
++            dynPstateDisVal = existing;
++
++        NV_PRINTF(LEVEL_NOTICE,
++                  "Blackwell RM PCIe harden: mask=0x%x pcie_link=0x%x flr_dis=%u pmu_gensw=%u elpg=%u fgpg=%u sysclksd=%u dyn_pstate_dis=%u hb_ms=%u\n",
++                  harden, appliedLinkSpeed,
++                  (unsigned)((harden & 0x1U) != 0U),
++                  (unsigned)((harden & 0x1U) == 0U),
++                  elpgVal, fgpgVal, sysClkSdVal, dynPstateDisVal,
++                  ((harden & 0x1U) != 0U) ? 30000U : 0U);
++    }
  }
  
  void
-diff -ruN a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c b/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c
---- a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c	2026-12-26 14:38:55.557858042 -0800
-+++ b/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c	2026-12-26 14:38:55.586247608 -0800
+diff --git a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c b/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c
+index 2b61fda..ecd6935 100644
+--- a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c
++++ b/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c
 @@ -25,6 +25,7 @@
  #include "core/system.h"
  #include "gpu/bif/kernel_bif.h"
@@ -805,7 +943,7 @@ diff -ruN a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c b/sr
  
  #include "published/blackwell/gb202/dev_xtl_ep_pcfg_gpu.h"
  #include "published/blackwell/gb202/dev_xtl_ep_pri.h"
-@@ -42,10 +43,42 @@
+@@ -42,10 +43,42 @@ kbifUpdateCplToWar5656465_GB202
      KernelBif *pKernelBif
  )
  {
@@ -816,8 +954,7 @@ diff -ruN a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c b/sr
 +    NvU32 targetRange = 0;
 +    NvU32 harden = 1U;
 +    NvU32 existing = 0U;
- 
--    if (gpuIsGeforceBranded(pGpu))
++
 +    /* Apply GB202 Completion Timeout safety net to GeForce (RTX 5090) too,
 +     * selecting the highest PCIe-spec-supported upper range from DevCap2[3:0]
 +     * (PCIe Base Spec Table 7-16: 0xE=17s-64s, 0xA=1s-3.5s, 0x6=65ms-210ms),
@@ -833,7 +970,8 @@ diff -ruN a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c b/sr
 +        NV_PRINTF(LEVEL_ERROR, "Unable to read NV_EP_PCFG_GPU_DEVICE_CAPABILITIES_2\n");
 +        return;
 +    }
-+
+ 
+-    if (gpuIsGeforceBranded(pGpu))
 +    if ((capVal & 0x8U) != 0U)
 +    {
 +        targetRange = 0xEU; /* Range D upper: 17s to 64s */
@@ -850,7 +988,7 @@ diff -ruN a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c b/sr
      {
          return;
      }
-@@ -56,15 +89,25 @@
+@@ -56,15 +89,25 @@ kbifUpdateCplToWar5656465_GB202
          return;
      }
  
@@ -862,14 +1000,14 @@ diff -ruN a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c b/sr
 +        NvU32 newRegVal = regVal;
 +        curRange = DRF_VAL(_EP_PCFG_GPU, _DEVICE_CONTROL_STATUS_2, _CPL_TIMEOUT_VALUES, regVal);
 +        if (curRange == 0U || curRange < targetRange)
-+        {
-+            newRegVal = FLD_SET_DRF_NUM(_EP_PCFG_GPU, _DEVICE_CONTROL_STATUS_2, _CPL_TIMEOUT_VALUES, targetRange, newRegVal);
-+        }
-+        if (((harden & 0x1U) != 0U) && ((capVal & 0xCU) == 0U) && ((capVal & 0x10U) != 0U))
          {
 -            NV_PRINTF(LEVEL_ERROR,
 -                      "Unable to write NV_EP_PCFG_GPU_DEVICE_CONTROL_STATUS_2\n");
 -            return;
++            newRegVal = FLD_SET_DRF_NUM(_EP_PCFG_GPU, _DEVICE_CONTROL_STATUS_2, _CPL_TIMEOUT_VALUES, targetRange, newRegVal);
++        }
++        if (((harden & 0x1U) != 0U) && ((capVal & 0xCU) == 0U) && ((capVal & 0x10U) != 0U))
++        {
 +            newRegVal = FLD_SET_DRF(_EP_PCFG_GPU, _DEVICE_CONTROL_STATUS_2, _CPL_TIMEOUT_DISABLE, _DISABLED, newRegVal);
 +        }
 +        if (newRegVal != regVal)
@@ -883,7 +1021,7 @@ diff -ruN a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c b/sr
          }
      }
  }
-@@ -202,8 +245,15 @@
+@@ -202,8 +245,15 @@ kbifInitLtr_GB202
      OBJCL     *pCl  = SYS_GET_CL(pSys);
      NV_STATUS  status;
      NvU32      regVal;
@@ -900,10 +1038,11 @@ diff -ruN a/src/nvidia/src/kernel/gpu/bif/arch/blackwell/kernel_bif_gb202.c b/sr
      {
          status = GPU_BUS_CFG_CYCLE_RD32(pGpu, NV_EP_PCFG_GPU_DEVICE_CONTROL_STATUS_2, &regVal);
          if (status != NV_OK)
-diff -ruN a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c b/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c
---- a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c	2026-12-26 14:38:55.559858043 -0800
-+++ b/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c	2026-12-26 14:38:55.587091464 -0800
-@@ -6108,7 +6108,14 @@
+diff --git a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c b/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c
+index 3868e68..4f4c33e 100644
+--- a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c
++++ b/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c
+@@ -6108,7 +6108,14 @@ _kgspEncodeSystemInfo
                       NVKV_NUM64(PCIE_FLAGS_64B_BAR0_SUPPORTED, !!pKernelBif->getProperty(pKernelBif, PDB_PROP_KBIF_64BIT_BAR0_SUPPORTED));
  
          // Cache L1SS enablement from chipset side (kbif)
@@ -919,7 +1058,7 @@ diff -ruN a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c b/src/nvidia/src/kernel/g
  
          // Cache Pcie Power Control Info, NV_PF0_DEVICE_CONTROL_2, and pcie link capabilities from config space
          NVKV_SET_SEQ32_3U(&pKVContext, 0,
-@@ -6221,14 +6228,23 @@
+@@ -6221,14 +6228,23 @@ _kgspEncodeSystemInfo
  
      // Boolean flags packed into 64-bit words
      // PCIe related flags (some were set up above if kernel bif is present)
@@ -951,7 +1090,7 @@ diff -ruN a/src/nvidia/src/kernel/gpu/gsp/kernel_gsp.c b/src/nvidia/src/kernel/g
  
      // Platform / virtualization: system mux, passthru, primary, grid build, S0ix, nocat, page tables, zero-FB region.
      NvU64 platformFlags =
-@@ -6975,6 +6991,13 @@
+@@ -6975,6 +6991,13 @@ kgspUnloadRm_IMPL
          goto skip_gsprm_unload;
      }
  

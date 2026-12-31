@@ -97,7 +97,7 @@ sudo bash install_pcie_harden_rules.sh
 ```
 
 Then:
-1. Disable PCIe ASPM in BIOS (or add `pcie_aspm=off` to your kernel boot command line).
+1. Disable PCIe ASPM in BIOS (or add `pcie_aspm=off pcie_port_pm=off` to your kernel boot command line).
 2. Rebuild your initramfs so early-loaded `nvidia` picks up `/etc/modprobe.d/90-blackwell-xid79-fix.conf` (`mkinitcpio -P`, `dracut --regenerate-all`, or `update-initramfs -u`).
 3. Reboot. (Uninstall anytime via `sudo bash install_pcie_harden_rules.sh --remove`.)
 
@@ -106,8 +106,8 @@ Then:
 Fixes four driver-level gaps stock modprobe parameters alone cannot address:
 1. **`kernel_bif_gb202.c` (`kbifSetCompletionTimeout_GB202`):** Removes the `if (gpuIsGeforceBranded(pGpu)) return;` skip so GeForce RTX 50-series cards receive spec-maximum Completion Timeout widening (plus optional `TimeoutDis+` on `<=210 ms` Range-AB-only endpoints while keeping Root Port `1s–3.5s` CTO armed).
 2. **`kernel_gsp.c`:** Masks `CHIPSET_L1SS_ENABLE=0` and `PCIE_FLAGS_UPSTREAM_L0S/L1_UNSUPPORTED=1` in GSP static config, and skips GSP-RM unload RPCs when `PDB_PROP_GPU_IS_LOST` is set.
-3. **`nv-pci.c` / `nv.c` / `nv-linux.h`:** Locks companion HDA audio (`.1`), GPU (`.0`), and upstream Root Port in `D0` (`pm_runtime_forbid` + `pci_d3cold_disable`), syncs `CommClk+` when both ends advertise `SlotClk+` followed by full Gen5 `PerformEqu` re-equalization (`NoEqualizationNeededDis+`), clears ASPM/L1SS/unsupported ClockPM, and sets `HAWD`/`HASD`.
-4. **`osinit.c`:** Sets the Bit-0 RM PCIe/heartbeat defaults (`BlackwellPcieHarden=1` default, overridable via `NVreg_RegistryDwords="BlackwellPcieHarden=0|1|5"`), preserving ELPG/FGPG.
+3. **`nv-pci.c` / `nv.c` / `nv-linux.h`:** Locks companion HDA audio (`.1`), GPU (`.0`), and upstream Root Port in `D0` (`pm_runtime_forbid` + `pci_d3cold_disable`), syncs `CommClk+` when both ends advertise `SlotClk+`, clears ASPM/L1SS/unsupported ClockPM, clears Root Port `BWInt`/`AutBWInt` (`LBMIE`/`LABIE`, stopping `pcie_bwctrl` Root Port MSIs) and unused Root Port `PTM` when the GPU lacks PTM, runs one clean post-ReBAR Gen5 `PerformEqu=1` re-equalization (`NoEqualizationNeededDis+`), sets `HAWD`/`HASD`, and clears stale AER/lane/`LBMS`/`LABS` status bits.
+4. **`osinit.c`:** Sets the Bit-0 RM PCIe/heartbeat defaults (`BlackwellPcieHarden=1` default), **preserving normal idle P8 downclocking and default ELPG/FGPG power gating**. Optional opt-in bits are available via `NVreg_RegistryDwords="BlackwellPcieHarden=..."`: `bit 2 (0x4)` diagnostic Gen4 cap; `bit 3 (0x8)` `DisableDynamicPstate=1`; `bit 4 (0x10)` `RMElpg=0`/`RmLpwrSeqFgpg=0`/`RmLpwrSysClkSd=0` without `RMPowerFeature=0x55455555` active power bloat (e.g. `25` / `0x19` for dedicated headless compute rigs; off by default).
 
 ```bash
 git clone --depth 1 --branch 620.85.02 https://github.com/NVIDIA/open-gpu-kernel-modules.git
